@@ -1,0 +1,1382 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>PocketCam — Wireless Phone-to-PC Virtual Camera</title>
+  
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- PeerJS for zero-backend WebRTC signaling -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  
+  <!-- QRCode.js for instant mobile pairing -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            studio: {
+              bg: '#0f172a',
+              card: '#1e293b',
+              border: '#334155',
+              accent: '#3b82f6',
+              accentHover: '#2563eb',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    body {
+      background-color: #0f172a;
+      color: #f8fafc;
+      font-family: 'Inter', sans-serif;
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Custom subtle grid background for studio feel */
+    .bg-studio-grid {
+      background-size: 32px 32px;
+      background-image: 
+        linear-gradient(to right, rgba(51, 65, 85, 0.18) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(51, 65, 85, 0.18) 1px, transparent 1px);
+    }
+
+    /* Clean Feed Mode hides all UI chrome for OBS Window Capture */
+    body.clean-feed-active .ui-chrome {
+      opacity: 0;
+      pointer-events: none;
+    }
+    body.clean-feed-active #clean-feed-exit-hint {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    /* Frameless OBS Browser Source Mode (?mode=obs&room=PC-XXXX) */
+    body.obs-browser-mode {
+      background: #000000 !important;
+      background-image: none !important;
+      overflow: hidden !important;
+    }
+    body.obs-browser-mode header,
+    body.obs-browser-mode #insecure-context-banner,
+    body.obs-browser-mode .ui-chrome {
+      display: none !important;
+    }
+    body.obs-browser-mode main,
+    body.obs-browser-mode #view-pc {
+      max-width: 100vw !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      padding: 0 !important;
+      margin: 0 !important;
+    }
+    body.obs-browser-mode #pc-stage-wrapper {
+      border: none !important;
+      border-radius: 0 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      min-height: 100vh !important;
+    }
+
+    /* Smooth video transforms for Mirror & Rotate */
+    #pc-remote-video, #phone-local-video {
+      transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+
+    /* Custom scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="bg-studio-grid min-h-screen flex flex-col selection:bg-blue-500/30 selection:text-blue-200">
+
+  <!-- Toast Notification Banner (Replaces alert()) -->
+  <div id="toast-container" class="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex flex-col gap-2 w-[92%] max-w-md pointer-events-none"></div>
+
+  <!-- Top Navigation Header -->
+  <header class="ui-chrome border-b border-slate-800/90 bg-slate-900/80 backdrop-blur-md sticky top-0 z-30 transition-opacity duration-300">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <!-- Brand Logo & Home Reset -->
+      <button onclick="resetToHome()" class="flex items-center gap-3 text-left group focus:outline-none">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20 group-hover:scale-105 transition-transform">
+          <svg class="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-bold text-base sm:text-lg tracking-tight text-white">PocketCam</span>
+            <span class="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30">WebRTC</span>
+          </div>
+          <p class="text-xs text-slate-400 hidden sm:block">Zero-server wireless phone webcam</p>
+        </div>
+      </button>
+
+      <!-- Global Status & Utility Actions -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <!-- Live Connection Status Badge -->
+        <div id="global-status-pill" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/90 border border-slate-700/80 text-xs font-medium text-slate-300">
+          <span id="global-status-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+          <span id="global-status-text">Standby</span>
+        </div>
+
+        <!-- Manual SDP Fallback Button -->
+        <button onclick="openModal('sdp-modal')" title="Manual Copy-Paste WebRTC SDP Fallback" class="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-medium flex items-center gap-1.5 transition">
+          <svg class="w-4 h-4 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" />
+          </svg>
+          <span class="hidden md:inline">Manual SDP</span>
+        </button>
+
+        <!-- Setup Guide Button -->
+        <button onclick="openModal('guide-modal')" class="p-2 sm:px-3.5 sm:py-1.5 rounded-xl bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/40 text-blue-300 text-xs font-semibold flex items-center gap-1.5 transition">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <span>OBS & Setup Guide</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Non-Secure Context Warning Banner (Shown automatically if HTTP non-localhost) -->
+  <div id="insecure-context-banner" class="hidden ui-chrome bg-amber-950/90 border-b border-amber-500/40 px-4 py-3 text-amber-200 text-xs sm:text-sm">
+    <div class="max-w-5xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+      <div class="flex items-start gap-2.5">
+        <svg class="w-5 h-5 text-amber-400 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+        </svg>
+        <div>
+          <strong class="font-semibold text-amber-100">Insecure HTTP Context Detected:</strong> Mobile browsers block camera access (<code class="bg-amber-900/70 px-1 rounded">getUserMedia</code>) unless served over <strong>HTTPS</strong> or <strong>localhost</strong>.
+        </div>
+      </div>
+      <button onclick="openModal('guide-modal')" class="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-100 font-medium whitespace-nowrap">
+        How to fix →
+      </button>
+    </div>
+  </div>
+
+  <!-- MAIN CONTENT AREA -->
+  <main class="flex-1 flex flex-col justify-center">
+
+    <!-- =================================================================== -->
+    <!-- VIEW 1: LANDING / MODE SELECTION                                    -->
+    <!-- =================================================================== -->
+    <section id="view-landing" class="max-w-4xl mx-auto w-full px-4 sm:px-6 py-10 sm:py-16">
+      <div class="text-center max-w-2xl mx-auto mb-10">
+        <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-800/80 border border-slate-700 text-xs text-slate-300 mb-4">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+          Peer-to-Peer Encrypted • Low Latency • No App Install
+        </div>
+        <h1 class="text-3xl sm:text-5xl font-bold tracking-tight text-white mb-4">
+          Turn your phone into a <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-300">wireless HD webcam</span>
+        </h1>
+        <p class="text-slate-400 text-sm sm:text-base leading-relaxed">
+          Open this page on both your PC and your smartphone. Scan the QR code on your PC screen to stream ultra-crisp video directly into OBS, Zoom, Discord, or Teams.
+        </p>
+      </div>
+
+      <!-- Two Mode Cards -->
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <!-- PC Mode Card -->
+        <button onclick="startPCMode()" class="group relative text-left p-6 sm:p-8 rounded-2xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-blue-500/60 shadow-xl transition-all duration-200 flex flex-col justify-between">
+          <div>
+            <div class="w-12 h-12 rounded-2xl bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center mb-5 group-hover:scale-110 transition-transform">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+              </svg>
+            </div>
+            <div class="flex items-center justify-between mb-2">
+              <h2 class="text-xl font-bold text-white">PC Mode</h2>
+              <span class="text-xs font-mono px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Receiver / Viewer</span>
+            </div>
+            <p class="text-sm text-slate-400 leading-relaxed mb-6">
+              Generates a pairing QR code & Room ID on your computer. Displays the clean video feed ready for OBS Virtual Camera or Picture-in-Picture.
+            </p>
+          </div>
+          <div class="flex items-center text-sm font-semibold text-blue-400 group-hover:text-blue-300">
+            <span>Launch PC Receiver</span>
+            <svg class="w-4 h-4 ml-1.5 group-hover:translate-x-1 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+            </svg>
+          </div>
+        </button>
+
+        <!-- Phone Mode Card -->
+        <button onclick="startPhoneMode()" class="group relative text-left p-6 sm:p-8 rounded-2xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 hover:border-emerald-500/60 shadow-xl transition-all duration-200 flex flex-col justify-between">
+          <div>
+            <div class="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center mb-5 group-hover:scale-110 transition-transform">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+              </svg>
+            </div>
+            <div class="flex items-center justify-between mb-2">
+              <h2 class="text-xl font-bold text-white">Phone Mode</h2>
+              <span class="text-xs font-mono px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Camera Sender</span>
+            </div>
+            <p class="text-sm text-slate-400 leading-relaxed mb-6">
+              Streams your smartphone's front or rear camera up to 1080p with torch control, battery-saver screen dim, and instant Room Code pairing.
+            </p>
+          </div>
+          <div class="flex items-center text-sm font-semibold text-emerald-400 group-hover:text-emerald-300">
+            <span>Start Phone Camera</span>
+            <svg class="w-4 h-4 ml-1.5 group-hover:translate-x-1 transition-transform" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6" />
+            </svg>
+          </div>
+        </button>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- VIEW 2: PC MODE (VIEWER / VIRTUAL CAM SOURCE)                       -->
+    <!-- =================================================================== -->
+    <section id="view-pc" class="hidden flex-1 flex flex-col max-w-7xl mx-auto w-full px-4 sm:px-6 py-4 sm:py-6 gap-4">
+      
+      <!-- Top Studio Telemetry & Controls Bar -->
+      <div class="ui-chrome flex flex-wrap items-center justify-between gap-3 bg-slate-900/90 border border-slate-800 rounded-2xl px-4 py-3 shadow-lg transition-opacity duration-300">
+        <!-- Left: Persistent Room ID & Telemetry -->
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="flex items-center gap-1.5 bg-slate-950 border border-slate-800 px-3 py-1.5 rounded-xl">
+            <span class="text-xs text-slate-400">Room ID:</span>
+            <span id="pc-room-code-badge" class="font-mono font-bold text-sm text-blue-400 tracking-wider">PC-••••</span>
+            <button onclick="copyRoomCode()" title="Copy Room ID" class="text-slate-400 hover:text-white p-1 rounded transition">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+              </svg>
+            </button>
+            <button onclick="regeneratePCRoomCode()" title="Generate New Room ID (Unpins saved ID)" class="text-slate-500 hover:text-amber-400 p-1 rounded transition">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            </button>
+          </div>
+
+          <!-- Telemetry Pill -->
+          <div class="flex items-center gap-2.5 bg-slate-800/70 border border-slate-700/70 px-3 py-1.5 rounded-xl text-xs font-mono text-slate-300">
+            <span id="pc-telemetry-res">0×0</span>
+            <span class="text-slate-600">|</span>
+            <span id="pc-telemetry-fps">0 FPS</span>
+            <span class="text-slate-600">|</span>
+            <span id="pc-telemetry-bitrate" class="text-emerald-400">0 kbps</span>
+          </div>
+        </div>
+
+        <!-- Right: Video Stage & Virtual Camera Controls -->
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <!-- Mirror / Flip Horizontal -->
+          <button id="btn-pc-mirror" onclick="togglePCMirror()" title="Mirror Horizontal" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+            </svg>
+            <span class="hidden sm:inline">Mirror</span>
+          </button>
+
+          <!-- Rotate 90° -->
+          <button onclick="rotatePCVideo()" title="Rotate 90°" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span id="pc-rotate-label" class="font-mono">0°</span>
+          </button>
+
+          <!-- Fit / Fill (Contain vs Cover) -->
+          <button id="btn-pc-fit" onclick="togglePCObjectFit()" title="Toggle Video Fit (Contain vs Fill Canvas)" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <span id="pc-fit-label" class="font-mono">Contain</span>
+          </button>
+
+          <!-- Audio Mute/Unmute -->
+          <button id="btn-pc-audio" onclick="togglePCAudio()" title="Toggle Audio Monitoring" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <svg id="icon-pc-muted" class="w-4 h-4 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2" />
+            </svg>
+            <svg id="icon-pc-unmuted" class="hidden w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
+            </svg>
+            <span id="pc-audio-label" class="hidden xl:inline">Muted</span>
+          </button>
+
+          <!-- Snapshot -->
+          <button onclick="takePCSnapshot()" title="Capture PNG Snapshot" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3 9a2 2 0 012-2h.93a2 2 0 001.664-.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664.89l.812 1.22A2 2 0 0018.07 7H19a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 13a3 3 0 11-6 0 3 3 0 016 0z" />
+            </svg>
+          </button>
+
+          <!-- Picture-in-Picture -->
+          <button onclick="togglePCPiP()" title="Picture-in-Picture Floating Window" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" />
+            </svg>
+          </button>
+
+          <!-- Fullscreen -->
+          <button onclick="togglePCFullscreen()" title="Toggle Fullscreen" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
+            </svg>
+          </button>
+
+          <!-- Pop-Out Clean Window (Method B: Discord Window Share / OBS Window Capture) -->
+          <button onclick="openPopoutCleanWindow()" title="Pop-Out Borderless Window for Discord Screen Share or OBS Window Capture" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition">
+            <svg class="w-4 h-4 text-cyan-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
+            </svg>
+            <span class="hidden md:inline">Pop-Out Feed</span>
+          </button>
+
+          <!-- Copy OBS Browser Source URL (Method A: Direct OBS Virtual Camera for Discord/Zoom/Teams) -->
+          <button onclick="copyOBSBrowserURL()" title="Copy Direct OBS Browser Source URL for Discord/Zoom/Teams Virtual Camera" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-indigo-600/25 transition">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            <span>Copy OBS Cam URL</span>
+          </button>
+
+          <!-- Clean Feed Mode (In-Tab Full-Window Hide UI) -->
+          <button onclick="enterCleanFeed()" title="Hide UI chrome in this tab" class="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-blue-600/25 transition">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+            </svg>
+            <span class="hidden lg:inline">Clean Feed</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Virtual Camera Quick-Connect Bar (Discord / OBS / Zoom / Teams / Meet) -->
+      <div class="ui-chrome bg-slate-900/75 border border-slate-800/90 rounded-2xl px-4 py-3 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 text-xs">
+        <div class="flex items-start sm:items-center gap-2.5 text-slate-300">
+          <span class="px-2 py-0.5 rounded-md bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-semibold whitespace-nowrap">Discord / Zoom / OBS</span>
+          <span>
+            Browsers sandbox OS camera drivers — bridge into Discord/Zoom in 10s:
+            <strong class="text-white">1.</strong> Click <span class="text-indigo-300 font-semibold">Copy OBS Cam URL</span> →
+            <strong class="text-white">2.</strong> Add <em>Browser Source</em> in OBS & click <span class="text-emerald-300 font-semibold">Start Virtual Camera</span> →
+            <strong class="text-white">3.</strong> Select <em>"OBS Virtual Camera"</em> in Discord/Zoom!
+          </span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button onclick="openModal('guide-modal')" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium transition">
+            Full Virtual Cam Steps →
+          </button>
+        </div>
+      </div>
+
+      <!-- Main Video Stage Container -->
+      <div id="pc-stage-wrapper" class="relative flex-1 min-h-[380px] sm:min-h-[500px] bg-black rounded-2xl border border-slate-800 overflow-hidden flex items-center justify-center shadow-2xl">
+        
+        <!-- Remote Video Stream (Muted by default to prevent echo/autoplay blocks) -->
+        <video id="pc-remote-video" autoplay playsinline muted class="w-full h-full object-contain bg-black"></video>
+
+        <!-- Clean Feed Mode Exit Hint (Floating subtle button on hover/tap) -->
+        <button id="clean-feed-exit-hint" onclick="exitCleanFeed()" class="opacity-0 pointer-events-none fixed bottom-5 right-5 z-50 px-4 py-2 rounded-full bg-slate-900/85 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-medium backdrop-blur-md shadow-xl transition-opacity duration-300">
+          Exit Clean Feed (Esc)
+        </button>
+
+        <!-- Waiting / QR Pairing Overlay (Hidden once video stream starts) -->
+        <div id="pc-waiting-overlay" class="absolute inset-0 bg-slate-950/95 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center z-10">
+          <div class="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl">
+            <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-xs font-medium mb-4">
+              <span class="w-2 h-2 rounded-full bg-blue-400 animate-ping"></span>
+              Waiting for Phone Connection
+            </span>
+            <h2 class="text-xl font-bold text-white mb-2">Pair Your Smartphone</h2>
+            <p class="text-xs sm:text-sm text-slate-400 mb-6">
+              Scan this QR code with your phone's camera, or open PocketCam on your phone and enter the Room ID below.
+            </p>
+
+            <!-- QR Code Container -->
+            <div class="bg-white p-3.5 rounded-2xl inline-block shadow-inner mb-5">
+              <div id="pc-qrcode" class="w-44 h-44 flex items-center justify-center"></div>
+            </div>
+
+            <!-- Prominent 6-Char Room Code -->
+            <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 mb-4">
+              <div class="text-[11px] uppercase tracking-wider text-slate-500 mb-1">Pinned Room ID (Persistent for OBS)</div>
+              <div class="flex items-center justify-center gap-3">
+                <span id="pc-room-code-large" class="font-mono text-2xl sm:text-3xl font-bold tracking-widest text-white select-all">PC-••••</span>
+                <button onclick="copyRoomCode()" class="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition" title="Copy Code">
+                  <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Action Buttons: Copy OBS URL & Direct Pairing Link -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button onclick="copyOBSBrowserURL()" class="w-full py-2.5 px-3 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/40 text-xs font-semibold text-indigo-300 flex items-center justify-center gap-1.5 transition">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                </svg>
+                <span>Copy OBS Cam URL</span>
+              </button>
+
+              <button onclick="copyPairingLink()" class="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-300 flex items-center justify-center gap-1.5 transition">
+                <svg class="w-4 h-4 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" />
+                </svg>
+                <span>Copy Phone Link</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- VIEW 3: PHONE MODE (CAMERA SENDER)                                  -->
+    <!-- =================================================================== -->
+    <section id="view-phone" class="hidden flex-1 flex flex-col max-w-xl mx-auto w-full px-4 py-4 sm:py-6 gap-4">
+      
+      <!-- Camera Preview Card -->
+      <div class="relative w-full aspect-[3/4] sm:aspect-video bg-black rounded-2xl border border-slate-800 overflow-hidden shadow-2xl">
+        <video id="phone-local-video" autoplay playsinline muted class="w-full h-full object-cover"></video>
+
+        <!-- Top Live Status Overlay -->
+        <div class="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+          <div id="phone-stream-badge" class="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 backdrop-blur-md border border-slate-800 text-xs font-medium text-slate-200">
+            <span id="phone-stream-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+            <span id="phone-stream-status">Camera Ready</span>
+          </div>
+
+          <div id="phone-res-badge" class="px-2.5 py-1 rounded-full bg-slate-950/80 backdrop-blur-md border border-slate-800 text-[11px] font-mono text-slate-300">
+            720p
+          </div>
+        </div>
+
+        <!-- Bottom Quick Camera Hardware Controls -->
+        <div class="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+          <!-- Switch Front/Back Camera -->
+          <button onclick="switchPhoneCamera()" class="px-3.5 py-2.5 rounded-xl bg-slate-950/85 hover:bg-slate-900 backdrop-blur-md border border-slate-700/80 text-xs font-semibold text-white flex items-center gap-2 shadow-lg active:scale-95 transition">
+            <svg class="w-4 h-4 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span id="phone-facing-label">Back Cam</span>
+          </button>
+
+          <!-- Torch / Flashlight Toggle -->
+          <button id="btn-phone-torch" onclick="togglePhoneTorch()" class="px-3.5 py-2.5 rounded-xl bg-slate-950/85 hover:bg-slate-900 backdrop-blur-md border border-slate-700/80 text-xs font-semibold text-slate-300 flex items-center gap-2 shadow-lg active:scale-95 transition">
+            <svg class="w-4 h-4 text-amber-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+            </svg>
+            <span>Torch</span>
+          </button>
+
+          <!-- Battery Saver True-Black OLED Screen -->
+          <button onclick="enableBatterySaver(event)" class="px-3.5 py-2.5 rounded-xl bg-slate-950/85 hover:bg-slate-900 backdrop-blur-md border border-slate-700/80 text-xs font-semibold text-slate-300 flex items-center gap-2 shadow-lg active:scale-95 transition">
+            <svg class="w-4 h-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+            </svg>
+            <span>Blackout</span>
+          </button>
+        </div>
+
+        <!-- Camera Error Overlay (If permission denied or non-HTTPS) -->
+        <div id="phone-camera-error" class="hidden absolute inset-0 bg-slate-950/95 p-6 flex flex-col items-center justify-center text-center">
+          <div class="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center mb-3">
+            <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+            </svg>
+          </div>
+          <h3 class="text-base font-bold text-white mb-1">Camera Access Blocked</h3>
+          <p id="phone-camera-error-msg" class="text-xs text-slate-400 mb-4 max-w-xs leading-relaxed">
+            Please allow camera permissions in your browser settings and ensure you are using HTTPS.
+          </p>
+          <button onclick="initPhoneCamera()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">
+            Retry Camera Access
+          </button>
+        </div>
+      </div>
+
+      <!-- Connection & Quality Controls Card -->
+      <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
+        
+        <!-- Connect to PC Input Form -->
+        <div>
+          <label for="phone-target-code" class="block text-xs font-medium text-slate-400 mb-1.5">
+            Enter PC Room ID (shown on your computer screen)
+          </label>
+          <div class="flex gap-2">
+            <input 
+              id="phone-target-code" 
+              type="text" 
+              placeholder="PC-4829" 
+              maxlength="10"
+              class="flex-1 bg-slate-950 border border-slate-700 focus:border-blue-500 focus:outline-none rounded-xl px-3.5 py-2.5 font-mono text-base uppercase tracking-wider text-white placeholder:text-slate-600"
+            />
+            <button id="btn-phone-connect" onclick="connectPhoneToPC()" class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-semibold text-sm shadow-lg shadow-emerald-600/20 transition whitespace-nowrap">
+              Connect
+            </button>
+          </div>
+        </div>
+
+        <!-- Resolution & Mic Settings Row -->
+        <div class="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800/80">
+          <div>
+            <label for="phone-resolution-select" class="block text-[11px] font-medium text-slate-400 mb-1">Video Resolution</label>
+            <select id="phone-resolution-select" onchange="changePhoneResolution()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-blue-500">
+              <option value="480p">480p (Fastest / Low Data)</option>
+              <option value="720p" selected>720p HD (Recommended)</option>
+              <option value="1080p">1080p Full HD (Crisp)</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-[11px] font-medium text-slate-400 mb-1">Phone Microphone</label>
+            <button id="btn-phone-mic" onclick="togglePhoneMic()" class="w-full bg-slate-950 hover:bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 flex items-center justify-center gap-2 transition">
+              <span id="phone-mic-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span id="phone-mic-label">Mic Active</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Phone Peer ID Info -->
+        <div class="flex items-center justify-between text-[11px] text-slate-500 pt-1">
+          <span>Device ID: <strong id="phone-own-id" class="font-mono text-slate-400">Initializing...</strong></span>
+          <span id="phone-bitrate-stat" class="font-mono text-slate-400">Ready to stream</span>
+        </div>
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- =================================================================== -->
+  <!-- OVERLAY: TRUE-BLACK OLED DIM / BLACKOUT SCREEN (PHONE MODE)         -->
+  <!-- =================================================================== -->
+  <div id="battery-saver-overlay" onclick="disableBatterySaver(event)" ontouchend="disableBatterySaver(event)" style="position: fixed; inset: 0; z-index: 9999; background-color: #000000;" class="hidden select-none cursor-pointer touch-manipulation">
+    <!-- Subtle drifting burn-in-safe indicator (hidden when 100% zero-pixel mode is active) -->
+    <div id="dim-drifting-badge" style="opacity: 0.18; transition: top 1.5s ease, left 1.5s ease;" class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center pointer-events-none px-4">
+      <div class="text-[11px] font-mono tracking-wider text-slate-300 whitespace-nowrap">
+        Tap anywhere to wake • Streaming active
+      </div>
+    </div>
+
+    <!-- Bottom corner toggle between Subtle Hint vs 100% Zero-Pixel Pure Black -->
+    <button id="btn-toggle-pure-black" onclick="togglePureBlackMode(event)" ontouchend="togglePureBlackMode(event)" style="opacity: 0.22;" class="absolute bottom-6 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full border border-slate-700 text-[10px] font-mono text-slate-300 whitespace-nowrap">
+      Mode: Subtle Hint (Tap here for 100% Zero-Pixel Black)
+    </button>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- MODAL 1: OBS VIRTUAL CAMERA & HTTPS SETUP GUIDE                     -->
+  <!-- =================================================================== -->
+  <div id="guide-modal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full max-h-[88vh] overflow-y-auto p-6 sm:p-8 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-4 mb-5">
+        <h3 class="text-lg sm:text-xl font-bold text-white">Use Phone Camera in Discord, OBS, Zoom & Teams</h3>
+        <button onclick="closeModal('guide-modal')" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="space-y-5 text-sm text-slate-300 leading-relaxed">
+        <!-- Why a Bridge is Needed -->
+        <div class="bg-blue-950/30 border border-blue-500/30 rounded-xl p-3.5 text-xs text-blue-200">
+          <strong>Why OBS Virtual Camera?</strong> For security, web browsers cannot register a system-level OS webcam driver directly. Using free <strong>OBS Studio</strong> as a 1-time bridge lets you select your phone camera inside <strong>Discord, Zoom, Google Meet, Microsoft Teams, and Skype</strong> just like a USB webcam!
+        </div>
+
+        <!-- Method A: OBS Browser Source Direct URL (Recommended) -->
+        <div class="bg-slate-950/80 border border-indigo-500/30 rounded-xl p-4">
+          <h4 class="font-bold text-indigo-400 mb-2 flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[11px] font-mono">METHOD A (BEST)</span>
+            OBS Browser Source Direct URL (Zero Window Capture)
+          </h4>
+          <ol class="list-decimal list-inside space-y-2 text-xs text-slate-300">
+            <li>In <strong>PC Mode</strong>, click <strong>Copy OBS Cam URL</strong> (your Room ID is pinned so this URL works every time you open OBS).</li>
+            <li>Open <strong>OBS Studio</strong> → under <em>Sources</em> click <strong>+</strong> → select <strong>Browser</strong>.</li>
+            <li>Paste the URL, set Width to <code class="px-1.5 py-0.5 bg-slate-800 rounded">1920</code> and Height to <code class="px-1.5 py-0.5 bg-slate-800 rounded">1080</code> (or <code class="px-1.5 py-0.5 bg-slate-800 rounded">1280×720</code>), and click <strong>OK</strong>.</li>
+            <li>In OBS's bottom-right Controls panel, click <strong>Start Virtual Camera</strong>.</li>
+            <li>Open <strong>Discord / Zoom / Teams / Meet</strong> → <em>Settings → Voice & Video → Camera</em> → choose <strong>OBS Virtual Camera</strong>!</li>
+          </ol>
+        </div>
+
+        <!-- Method B: Pop-Out Clean Feed Window -->
+        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4">
+          <h4 class="font-bold text-cyan-400 mb-2 flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[11px] font-mono">METHOD B</span>
+            Pop-Out Clean Feed Window (Quick Discord Screen Share)
+          </h4>
+          <p class="text-xs text-slate-300">
+            Click <strong>Pop-Out Feed</strong> in PC Mode to open a borderless video popup window. You can share that popup directly in Discord/Zoom via <em>Share Application Window</em>, or capture it in OBS via <em>Window Capture</em>.
+          </p>
+        </div>
+
+        <!-- Step 2: HTTPS Security Context -->
+        <div class="bg-slate-950/80 border border-slate-800 rounded-xl p-4">
+          <h4 class="font-bold text-amber-400 mb-2 flex items-center gap-2">
+            <span class="w-5 h-5 rounded-full bg-amber-500/20 text-amber-300 text-xs flex items-center justify-center font-mono">!</span>
+            Mobile HTTPS Requirement
+          </h4>
+          <p class="text-xs text-slate-400 mb-2">
+            iOS Safari and Android Chrome block camera access (<code class="text-slate-200">getUserMedia</code>) on insecure <code class="text-rose-300">http://192.168.x.x</code> URLs. Host this file over HTTPS (GitHub Pages, Netlify, Vercel, Cloudflare Tunnel) or enable <code class="text-slate-200">chrome://flags/#unsafely-treat-insecure-origin-as-secure</code> on Android.
+          </p>
+        </div>
+      </div>
+
+      <div class="mt-6 flex justify-end">
+        <button onclick="closeModal('guide-modal')" class="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">
+          Got it
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- MODAL 2: MANUAL COPY-PASTE SDP FALLBACK (SERVERLESS / OFFLINE LAN)   -->
+  <!-- =================================================================== -->
+  <div id="sdp-modal" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-slate-800 pb-4 mb-4">
+        <div>
+          <h3 class="text-lg font-bold text-white">Manual SDP WebRTC Fallback</h3>
+          <p class="text-xs text-slate-400">Connect directly over local Wi-Fi even if PeerJS cloud signaling is blocked by a firewall.</p>
+        </div>
+        <button onclick="closeModal('sdp-modal')" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white">
+          <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+
+      <div class="space-y-4 text-xs">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <!-- Step A: Phone Creates Offer -->
+          <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5">
+            <div class="font-bold text-emerald-400">Step 1 (On Phone): Create Offer</div>
+            <p class="text-slate-400">Start Phone Mode first, then generate a raw WebRTC Offer SDP and send it to your PC.</p>
+            <button onclick="manualCreateOffer()" class="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+              Generate Offer SDP
+            </button>
+            <textarea id="manual-offer-out" rows="3" readonly placeholder="Offer SDP will appear here..." class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-mono text-[10px] text-slate-300"></textarea>
+            <button onclick="copyTextarea('manual-offer-out')" class="w-full py-1.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">
+              Copy Offer
+            </button>
+          </div>
+
+          <!-- Step B: PC Accepts Offer & Creates Answer -->
+          <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-2.5">
+            <div class="font-bold text-blue-400">Step 2 (On PC): Paste Offer → Answer</div>
+            <p class="text-slate-400">Paste the Phone's Offer below to generate an Answer SDP, then send the Answer back to the Phone.</p>
+            <textarea id="manual-offer-in" rows="2" placeholder="Paste Phone's Offer SDP here..." class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-mono text-[10px] text-slate-300"></textarea>
+            <button onclick="manualAcceptOffer()" class="w-full py-2 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold">
+              Accept Offer & Create Answer
+            </button>
+            <textarea id="manual-answer-out" rows="2" readonly placeholder="Answer SDP will appear here..." class="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 font-mono text-[10px] text-slate-300"></textarea>
+            <button onclick="copyTextarea('manual-answer-out')" class="w-full py-1.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300">
+              Copy Answer
+            </button>
+          </div>
+        </div>
+
+        <!-- Step C: Phone Finalizes Answer -->
+        <div class="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div class="flex-1">
+            <div class="font-bold text-emerald-400 mb-1">Step 3 (On Phone): Paste PC's Answer SDP</div>
+            <input id="manual-answer-in" type="text" placeholder="Paste Answer SDP from PC here..." class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 font-mono text-[11px] text-slate-200" />
+          </div>
+          <button onclick="manualFinalizeAnswer()" class="py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold whitespace-nowrap">
+            Connect Direct
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- APPLICATION LOGIC (WebRTC / PeerJS / MediaStream / UI Controls)     -->
+  <!-- =================================================================== -->
+  <script>
+    /**
+     * Global State Management
+     */
+    const state = {
+      mode: 'landing', // 'landing' | 'pc' | 'phone'
+      obsMode: false,  // true when loaded with ?mode=obs
+      peer: null,
+      currentCall: null,
+      dataConn: null,
+      pcRoomCode: '',
+      localStream: null,
+      facingMode: 'environment', // 'environment' (back) or 'user' (front)
+      resolution: '720p',
+      torchOn: false,
+      micOn: true,
+      pcMirror: false,
+      pcRotation: 0, // 0, 90, 180, 270
+      pcObjectFit: 'contain', // 'contain' | 'cover'
+      pcAudioMuted: true,
+      telemetryTimer: null,
+      lastBytesReceived: 0,
+      lastStatsTime: 0,
+      manualPC: null, // For Manual SDP fallback
+      wakeLock: null, // Screen Wake Lock sentinel for OLED blackout mode
+      dimDriftTimer: null,
+      pureZeroPixelBlack: false,
+    };
+
+    const STORAGE_ROOM_KEY = 'pocketcam_pinned_pc_room_v1';
+    const ICE_CONFIG = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:global.stun.twilio.com:3478' }
+      ]
+    };
+
+    /**
+     * Initialization on DOM Ready
+     */
+    window.addEventListener('DOMContentLoaded', () => {
+      checkSecureContext();
+      handleURLParams();
+
+      // Re-acquire Wake Lock automatically if user switches back to tab while dimmed
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && !document.getElementById('battery-saver-overlay').classList.contains('hidden')) {
+          requestScreenWakeLock();
+        }
+      });
+
+      // Escape key exits Clean Feed mode
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && document.body.classList.contains('clean-feed-active')) {
+          exitCleanFeed();
+        }
+      });
+    });
+
+    /**
+     * Checks if running over HTTPS or localhost (required for mobile camera access)
+     */
+    function checkSecureContext() {
+      const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+      if (!window.isSecureContext && !isLocalhost && window.location.protocol !== 'file:') {
+        document.getElementById('insecure-context-banner').classList.remove('hidden');
+      }
+    }
+
+    /**
+     * Checks URL query params:
+     * 1) ?connect=PC-XXXX -> launches Phone Mode & auto-connects
+     * 2) ?mode=obs&room=PC-XXXX&mirror=1&rotate=90&fit=cover -> launches frameless OBS Browser Source receiver
+     */
+    function handleURLParams() {
+      try {
+        const urlParams = new URLSearchParams(window.location.search);
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+
+        const appMode = (urlParams.get('mode') || hashParams.get('mode') || '').toLowerCase();
+        const roomParam = (urlParams.get('room') || hashParams.get('room') || '').trim().toUpperCase();
+        const connectCode = urlParams.get('connect') || hashParams.get('connect');
+
+        if (appMode === 'obs' || appMode === 'clean') {
+          state.obsMode = true;
+          document.body.classList.add('obs-browser-mode');
+
+          if (urlParams.get('mirror') === '1') {
+            state.pcMirror = true;
+          }
+          const rot = parseInt(urlParams.get('rotate') || '0', 10);
+          if ([90, 180, 270].includes(rot)) {
+            state.pcRotation = rot;
+          }
+          if (urlParams.get('fit') === 'cover') {
+            state.pcObjectFit = 'cover';
+            document.getElementById('pc-remote-video').classList.replace('object-contain', 'object-cover');
+          }
+
+          startPCMode(roomParam || getOrCreatePinnedRoomCode());
+          updatePCVideoTransform();
+          return;
+        }
+
+        if (connectCode) {
+          const cleanCode = connectCode.trim().toUpperCase();
+          startPhoneMode(cleanCode);
+        }
+      } catch (err) {
+        console.warn('URL parameter parsing skipped:', err);
+      }
+    }
+
+    /**
+     * Generates a clean 6-character Room Code like PC-4829 and persists it in localStorage
+     */
+    function generateRoomCode() {
+      const num = Math.floor(1000 + Math.random() * 9000);
+      return `PC-${num}`;
+    }
+
+    function getOrCreatePinnedRoomCode() {
+      try {
+        const saved = localStorage.getItem(STORAGE_ROOM_KEY);
+        if (saved && /^PC-\d{4}$/.test(saved)) {
+          return saved;
+        }
+        const fresh = generateRoomCode();
+        localStorage.setItem(STORAGE_ROOM_KEY, fresh);
+        return fresh;
+      } catch (e) {
+        return generateRoomCode();
+      }
+    }
+
+    function regeneratePCRoomCode() {
+      const fresh = generateRoomCode();
+      try {
+        localStorage.setItem(STORAGE_ROOM_KEY, fresh);
+      } catch (e) {}
+      showToast(`Generated new pinned Room ID: ${fresh}`, 'info');
+      startPCMode(fresh);
+    }
+
+    /**
+     * =========================================================================
+     * PC MODE (RECEIVER / VIEWER)
+     * =========================================================================
+     */
+    function startPCMode(overrideRoomCode = '') {
+      cleanupConnections();
+      switchView('pc');
+      setGlobalStatus('Initializing Signaling...', 'amber');
+
+      const roomCode = overrideRoomCode || getOrCreatePinnedRoomCode();
+      state.pcRoomCode = roomCode;
+      // Namespace peer ID internally to avoid collisions on public PeerJS cloud
+      const fullPeerId = `pocketcam-v1-${roomCode.toLowerCase()}`;
+
+      document.getElementById('pc-room-code-badge').textContent = roomCode;
+      document.getElementById('pc-room-code-large').textContent = roomCode;
+      document.getElementById('pc-waiting-overlay').classList.remove('hidden');
+
+      renderPairingQRCode(roomCode);
+
+      try {
+        const peer = new Peer(fullPeerId, { config: ICE_CONFIG });
+        state.peer = peer;
+
+        peer.on('open', () => {
+          setGlobalStatus('Ready for Phone', 'blue');
+        });
+
+        // Listen for incoming media call from Phone Mode
+        peer.on('call', (call) => {
+          setGlobalStatus('Connecting Stream...', 'amber');
+          call.answer(); // Receiver answers without sending local stream
+          state.currentCall = call;
+
+          call.on('stream', (remoteStream) => {
+            const videoEl = document.getElementById('pc-remote-video');
+            videoEl.srcObject = remoteStream;
+            videoEl.play().catch(e => console.warn('Autoplay note:', e));
+
+            document.getElementById('pc-waiting-overlay').classList.add('hidden');
+            setGlobalStatus('Live Connected', 'emerald');
+            if (!state.obsMode) {
+              showToast('Phone camera connected wirelessly!', 'success');
+            }
+            startPCTelemetry(call, videoEl);
+          });
+
+          call.on('close', () => {
+            handlePCDisconnect();
+          });
+
+          call.on('error', (err) => {
+            console.error('Call error:', err);
+            if (!state.obsMode) {
+              showToast('Stream interrupted. Waiting for reconnect...', 'warning');
+            }
+            handlePCDisconnect();
+          });
+        });
+
+        peer.on('error', (err) => {
+          console.error('PeerJS error:', err);
+          if (err.type === 'unavailable-id') {
+            // If pinned ID is already open in another tab/OBS instance, generate a temporary session ID
+            const tempCode = generateRoomCode();
+            showToast(`Room ${roomCode} is active elsewhere — using ${tempCode} for this tab.`, 'warning');
+            startPCMode(tempCode);
+          } else {
+            setGlobalStatus('Signaling Offline', 'rose');
+            if (!state.obsMode) {
+              showToast('PeerJS cloud unreachable. Use Manual SDP fallback if needed.', 'error');
+            }
+          }
+        });
+      } catch (err) {
+        console.error('Failed to init PeerJS:', err);
+        showToast('WebRTC initialization failed.', 'error');
+      }
+    }
+
+    function handlePCDisconnect() {
+      setGlobalStatus('Waiting for Phone', 'blue');
+      document.getElementById('pc-waiting-overlay').classList.remove('hidden');
+      const videoEl = document.getElementById('pc-remote-video');
+      videoEl.srcObject = null;
+      if (state.telemetryTimer) {
+        clearInterval(state.telemetryTimer);
+        state.telemetryTimer = null;
+      }
+    }
+
+    /**
+     * Generates QR code encoding current URL + ?connect=PC-XXXX
+     */
+    function renderPairingQRCode(roomCode) {
+      const qrContainer = document.getElementById('pc-qrcode');
+      qrContainer.innerHTML = '';
+
+      const pairingUrl = getPairingURL(roomCode);
+      try {
+        new QRCode(qrContainer, {
+          text: pairingUrl,
+          width: 176,
+          height: 176,
+          colorDark: '#0f172a',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      } catch (err) {
+        qrContainer.innerHTML = `<div class="text-xs text-slate-800 p-2 font-mono">Code: ${roomCode}</div>`;
+      }
+    }
+
+    function getPairingURL(roomCode) {
+      try {
+        const url = new URL(window.location.href);
+        url.search = '';
+        url.hash = '';
+        url.searchParams.set('connect', roomCode);
+        return url.toString();
+      } catch (e) {
+        return `${window.location.origin}${window.location.pathname}?connect=${roomCode}`;
+      }
+    }
+
+    /**
+     * Builds the frameless OBS Browser Source URL (?mode=obs&room=PC-XXXX)
+     */
+    function getOBSBrowserSourceURL() {
+      try {
+        const url = new URL(window.location.href);
+        url.search = '';
+        url.hash = '';
+        url.searchParams.set('mode', 'obs');
+        url.searchParams.set('room', state.pcRoomCode);
+        if (state.pcMirror) url.searchParams.set('mirror', '1');
+        if (state.pcRotation) url.searchParams.set('rotate', String(state.pcRotation));
+        if (state.pcObjectFit === 'cover') url.searchParams.set('fit', 'cover');
+        return url.toString();
+      } catch (e) {
+        return `${window.location.origin}${window.location.pathname}?mode=obs&room=${state.pcRoomCode}`;
+      }
+    }
+
+    function copyOBSBrowserURL() {
+      const obsUrl = getOBSBrowserSourceURL();
+      copyTextToClipboard(
+        obsUrl,
+        `Copied OBS Browser Source URL for ${state.pcRoomCode}! Paste into OBS → Browser Source → Start Virtual Camera.`
+      );
+    }
+
+    /**
+     * Opens a borderless popup window for Discord Screen Share or OBS Window Capture
+     */
+    function openPopoutCleanWindow() {
+      const popUrl = getOBSBrowserSourceURL();
+      const popup = window.open(
+        popUrl,
+        'PocketCamCleanFeed',
+        'popup=yes,width=1280,height=720,menubar=no,toolbar=no,location=no,status=no'
+      );
+      if (!popup) {
+        showToast('Popup blocked by browser. Allow popups or use Copy OBS Cam URL.', 'warning');
+      } else {
+        showToast('Opened Pop-Out Clean Feed! Select this window in Discord Share or OBS Window Capture.', 'success');
+      }
+    }
+
+    function copyRoomCode() {
+      copyTextToClipboard(state.pcRoomCode, `Copied Room ID: ${state.pcRoomCode}`);
+    }
+
+    function copyPairingLink() {
+      const url = getPairingURL(state.pcRoomCode);
+      copyTextToClipboard(url, 'Copied direct pairing URL!');
+    }
+
+    /**
+     * Real-time Resolution, FPS & Bitrate Telemetry on PC
+     */
+    function startPCTelemetry(call, videoEl) {
+      if (state.telemetryTimer) clearInterval(state.telemetryTimer);
+      state.lastBytesReceived = 0;
+      state.lastStatsTime = performance.now();
+
+      state.telemetryTimer = setInterval(async () => {
+        if (videoEl.videoWidth && videoEl.videoHeight) {
+          document.getElementById('pc-telemetry-res').textContent = `${videoEl.videoWidth}×${videoEl.videoHeight}`;
+        }
+
+        if (call && call.peerConnection) {
+          try {
+            const stats = await call.peerConnection.getStats();
+            stats.forEach(report => {
+              if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                if (report.framesPerSecond) {
+                  document.getElementById('pc-telemetry-fps').textContent = `${Math.round(report.framesPerSecond)} FPS`;
+                }
+                const now = performance.now();
+                if (state.lastBytesReceived > 0 && report.bytesReceived > state.lastBytesReceived) {
+                  const dt = (now - state.lastStatsTime) / 1000;
+                  const kbps = Math.round(((report.bytesReceived - state.lastBytesReceived) * 8) / (dt * 1000));
+                  document.getElementById('pc-telemetry-bitrate').textContent = `${kbps} kbps`;
+                }
+                state.lastBytesReceived = report.bytesReceived;
+                state.lastStatsTime = now;
+              }
+            });
+          } catch (e) {
+            // Ignore transient stats errors
+          }
+        }
+      }, 1500);
+    }
+
+    /**
+     * PC Video Stage Controls: Mirror, Rotate, Audio, Snapshot, PiP, Fullscreen, Clean Feed
+     */
+    function updatePCVideoTransform() {
+      const video = document.getElementById('pc-remote-video');
+      const scaleX = state.pcMirror ? -1 : 1;
+      // Scale down slightly when rotated 90/270 in landscape container so corners don't clip
+      const isSideways = state.pcRotation % 180 !== 0;
+      const scaleFit = isSideways ? 0.62 : 1;
+      video.style.transform = `scale(${scaleX * scaleFit}, ${scaleFit}) rotate(${state.pcRotation}deg)`;
+    }
+
+    function togglePCMirror() {
+      state.pcMirror = !state.pcMirror;
+      const btn = document.getElementById('btn-pc-mirror');
+      btn.classList.toggle('border-blue-500', state.pcMirror);
+      btn.classList.toggle('text-blue-400', state.pcMirror);
+      updatePCVideoTransform();
+    }
+
+    function rotatePCVideo() {
+      state.pcRotation = (state.pcRotation + 90) % 360;
+      document.getElementById('pc-rotate-label').textContent = `${state.pcRotation}°`;
+      updatePCVideoTransform();
+    }
+
+    function togglePCObjectFit() {
+      const video = document.getElementById('pc-remote-video');
+      state.pcObjectFit = state.pcObjectFit === 'contain' ? 'cover' : 'contain';
+      video.classList.toggle('object-contain', state.pcObjectFit === 'contain');
+      video.classList.toggle('object-cover', state.pcObjectFit === 'cover');
+      document.getElementById('pc-fit-label').textContent = state.pcObjectFit === 'contain' ? 'Contain' : 'Fill';
+    }
+
+    function togglePCAudio() {
+      const video = document.getElementById('pc-remote-video');
+      state.pcAudioMuted = !state.pcAudioMuted;
+      video.muted = state.pcAudioMuted;
+
+      document.getElementById('icon-pc-muted').classList.toggle('hidden', !state.pcAudioMuted);
+      document.getElementById('icon-pc-unmuted').classList.toggle('hidden', state.pcAudioMuted);
+      document.getElementById('pc-audio-label').textContent = state.pcAudioMuted ? 'Muted' : 'Live Audio';
+      showToast(state.pcAudioMuted ? 'PC audio monitoring muted' : 'PC audio monitoring unmuted', 'info');
+    }
+
+    function takePCSnapshot() {
+      const video = document.getElementById('pc-remote-video');
+      if (!video.videoWidth) {
+        showToast('No active video frame to capture yet.', 'warning');
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (state.pcMirror) {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      const link = document.createElement('a');
+      link.download = `PocketCam-${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      showToast('Snapshot saved!', 'success');
+    }
+
+    async function togglePCPiP() {
+      const video = document.getElementById('pc-remote-video');
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+        } else if (document.pictureInPictureEnabled && video.readyState >= 2) {
+          await video.requestPictureInPicture();
+        } else {
+          showToast('Picture-in-Picture requires an active video stream.', 'warning');
+        }
+      } catch (err) {
+        showToast('Could not enter Picture-in-Picture mode.', 'error');
+      }
+    }
+
+    function togglePCFullscreen() {
+      const stage = document.getElementById('pc-stage-wrapper');
+      if (!document.fullscreenElement) {
+        stage.requestFullscreen().catch(() => showToast('Fullscreen blocked by browser.', 'warning'));
+      } else {
+        document.exitFullscreen();
+      }
+    }
+
+    function enterCleanFeed() {
+      document.body.classList.add('clean-feed-active');
+      showToast('Clean Feed active — ready for OBS Window Capture. Press Esc to exit.', 'info');
+    }
+
+    function exitCleanFeed() {
+      document.body.classList.remove('clean-feed-active');
+    }
+
+    /**
+     * =========================================================================
+     * TRUE-BLACK OLED DIM / BLACKOUT MODE + SCREEN WAKE LOCK
+     * =========================================================================
+     */
+    async function requestScreenWakeLock() {
+      try {
+        if ('wakeLock' in navigator && !state.wakeLock) {
+          state.wakeLock = await navigator.wakeLock.request('screen');
+          state.wakeLock.addEventListener('release', () => {
+            state.wakeLock = null;
+          });
+        }
+      } catch (err) {
+        // Wake Lock may be unsupported or blocked on low battery; ignore gracefully
+      }
+    }
+
+    function releaseScreenWakeLock() {
+      if (state.wakeLock) {
+        state.wakeLock.release().catch(() => {});
+        state.wakeLock = null;
+      }
+    }
+
+    function enableBatterySaver(e) {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      const overlay = document.getElementById('battery-saver-overlay');
+      overlay.classList.remove('hidden');
+      requestScreenWakeLock();
+      startDimIndicatorDrift();
+    }
+
+    function disableBatterySaver(e) {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      const overlay = document.getElementById('battery-saver-overlay');
+      overlay.classList.add('hidden');
+      releaseScreenWakeLock();
+      if (state.dimDriftTimer) {
+        clearInterval(state.dimDriftTimer);
+        state.dimDriftTimer = null;
+      }
+    }
+
+    function togglePureBlackMode(e) {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      state.pureZeroPixelBlack = !state.pureZeroPixelBlack;
+      const badge = document.getElementById('dim-drifting-badge');
+      const btn = document.getElementById('btn-toggle-pure-black');
+
+      if (state.pureZeroPixelBlack) {
+        badge.style.opacity = '0';
+        btn.style.opacity = '0.08';
+        btn.textContent = '100% Zero-Pixel Black (Tap anywhere to wake)';
+      } else {
+        badge.style.opacity = '0.18';
+        btn.style.opacity = '0.22';
+        btn.textContent = 'Mode: Subtle Hint (Tap here for 100% Zero-Pixel Black)';
+      }
+    }
+
+    function startDimIndicatorDrift() {
+      if (state.dimDriftTimer) clearInterval(state.dimDriftTimer);
+      const badge = document.getElementById('dim-drifting-badge');
+      const moveBadge = () => {
+        // Gently drift between 25% and 75% viewport bounds every 30s to prevent OLED burn-in
+        const topPct = 25 + Math.floor(Math.random() * 50);
+        const leftPct = 25 + Math.floor(Math.random() * 50);
+        badge.style.top = `${topPct}%`;
+        badge.style.left = `${leftPct}%`;
+      };
+      moveBadge();
+      state.dimDriftTimer = setInterval(moveBadge, 30000);
+    }
+
+    /**
+     * =========================================================================
+     * MANUAL COPY-PASTE SDP FALLBACK (ZERO-SIGNALING SERVERLESS WEBRTC)
+     * =========================================================================
+     */
+    async function manualCreateOffer() {
+      if (!state.localStream) {
+        showToast('Start Phone Mode and enable camera first!', 'warning');
+        return;
+      }
+      const pc = new RTCPeerConnection(ICE_CONFIG);
+      state.manualPC = pc;
+      state.localStream.getTracks().forEach(track => pc.addTrack(track, state.localStream));
+
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) {
+          document.getElementById('manual-offer-out').value = JSON.stringify(pc.localDescription);
+          showToast('Offer SDP ready! Copy and send to PC.', 'success');
+        }
+      };
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+    }
+
+    async function manualAcceptOffer() {
+      const rawOffer = document.getElementById('manual-offer-in').value.trim();
+      if (!rawOffer) {
+        showToast('Paste the Offer SDP from your phone first.', 'warning');
+        return;
+      }
+      try {
+        switchView('pc');
+        const pc = new RTCPeerConnection(ICE_CONFIG);
+        state.manualPC = pc;
+
+        pc.ontrack = (e) => {
+          const videoEl = document.getElementById('pc-remote-video');
+          videoEl.srcObject = e.streams[0];
+          videoEl.play().catch(() => {});
+          document.getElementById('pc-waiting-overlay').classList.add('hidden');
+          setGlobalStatus('Live (Manual SDP)', 'emerald');
+          closeModal('sdp-modal');
+          showToast('Connected via Manual SDP!', 'success');
+        };
+
+        pc.onicecandidate = (e) => {
+          if (!e.candidate) {
+            document.getElementById('manual-answer-out').value = JSON.stringify(pc.localDescription);
+            showToast('Answer SDP generated! Copy back to phone.', 'success');
+          }
+        };
+
+        await pc.setRemoteDescription(new RTCSessionDescription(JSON.parse(rawOffer)));
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+      } catch (err) {
+        showToast('Invalid Offer SDP JSON.', 'error');
+      }
+    }
+
+    async function manualFinalizeAnswer() {
+      const rawAnswer = document.getElementById('manual-answer-in').value.trim();
+      if (!state.manualPC || !rawAnswer) {
+        showToast('Generate an Offer first and paste the PC Answer.', 'warning');
+        return;
+      }
+      try {
+        await state.manualPC.setRemoteDescription(new RTCSessionDescription(JSON.parse(rawAnswer)));
+        closeModal('sdp-modal');
+        setGlobalStatus('Streaming (Manual SDP)', 'emerald');
+        showToast('Direct P2P stream established!', 'success');
+      } catch (err) {
+        showToast('Invalid Answer SDP JSON.', 'error');
+      }
+    }
+
+    /**
+     * =========================================================================
+     * UTILITY HELPERS (MODALS & CLIPBOARD)
+     * =========================================================================
+     */
+    function openModal(id) {
+      document.getElementById(id).classList.remove('hidden');
+    }
+
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    function copyTextarea(id) {
+      const el = document.getElementById(id);
+      if (!el.value) return;
+      copyTextToClipboard(el.value, 'SDP copied to clipboard!');
+    }
+
+    function copyTextToClipboard(text, successMsg) {
+      const temp = document.createElement('textarea');
+      temp.value = text;
+      temp.style.position = 'fixed';
+      temp.style.opacity = '0';
+      document.body.appendChild(temp);
+      temp.select();
+      try {
+        document.execCommand('copy');
+        showToast(successMsg, 'success');
+      } catch (err) {
+        showToast('Could not copy automatically. Please select and copy manually.', 'warning');
+      }
+      document.body.removeChild(temp);
+    }
+  </script>
+</body>
+</html>
